@@ -63,7 +63,7 @@ const SENSITIVE_REPLACEMENT_FIELDS = [
 type SensitivePatternReplacement =
   VisualConfigValues['antigravitySensitivePatternsReplace'][number];
 
-function parseSensitiveWordsReplace(raw: unknown): Record<string, string> {
+function parseStringMap(raw: unknown): Record<string, string> {
   return Object.fromEntries(
     Object.entries(asRecord(raw) ?? {}).filter(
       (entry): entry is [string, string] => typeof entry[1] === 'string'
@@ -97,6 +97,10 @@ function areSensitiveReplacementsEqual(
       )
     );
   }
+  return areStringMapsEqual(left, right);
+}
+
+function areStringMapsEqual(left: Record<string, string>, right: Record<string, string>): boolean {
   return (
     Object.keys(left).length === Object.keys(right).length &&
     Object.entries(left).every(
@@ -169,6 +173,26 @@ function setStringListInDoc(doc: YamlDocument, path: YamlPath, values: string[])
     return;
   }
   if (docHas(doc, path)) deletePathInDoc(doc, path);
+}
+
+// Apply just the edited entries to the latest document so names from other sessions survive.
+function writeClientKeyNames(
+  doc: YamlDocument,
+  baseline: Record<string, string>,
+  names: Record<string, string>
+): void {
+  const path = ['access', 'api-key-names'];
+  prepareParents(doc, path, Object.keys(names).length > 0);
+  for (const id of new Set([...Object.keys(baseline), ...Object.keys(names)])) {
+    if (baseline[id] === names[id]) continue;
+    const entry = [...path, id];
+    assertPortable(doc.getIn(entry, true), entry);
+    if (names[id] === undefined) {
+      if (doc.hasIn(entry)) deletePathInDoc(doc, entry);
+    } else {
+      doc.setIn(entry, names[id]);
+    }
+  }
 }
 
 function writeClientKeys(doc: YamlDocument, keys: string[]): void {
@@ -1611,6 +1635,12 @@ function getNextDirtyFields(
     }
   };
 
+  if (Object.prototype.hasOwnProperty.call(patch, 'apiKeyNames')) {
+    updateDirty(
+      'apiKeyNames',
+      areStringMapsEqual(nextValues.apiKeyNames, baselineValues.apiKeyNames)
+    );
+  }
   if (Object.prototype.hasOwnProperty.call(patch, 'oauthErrorRules')) {
     updateDirty(
       'oauthErrorRules',
@@ -1900,6 +1930,7 @@ function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
 
     authDir: typeof v8Oauth?.['auth-dir'] === 'string' ? v8Oauth?.['auth-dir'] : '',
     apiKeysText: parseApiKeysText(asRecord(parsed.access)?.['api-keys']),
+    apiKeyNames: parseStringMap(asRecord(parsed.access)?.['api-key-names']),
     pluginsEnabled: readConfigBoolean(plugins?.enabled, false),
     pluginStoreSources: parseStringList(plugins?.['store-sources']),
     pluginStoreAuth: parsePluginStoreAuthRules(plugins?.['store-auth']),
@@ -1933,13 +1964,11 @@ function parseVisualValuesFromYaml(yamlContent: string): VisualConfigValues {
         : '',
     authAutoRefreshWorkers: String(v8Oauth?.['auth-auto-refresh-workers'] ?? ''),
     wsAuth: readConfigBoolean(v8OauthProvidersAistudio?.['ws-auth'], DEFAULT_VISUAL_VALUES.wsAuth),
-    antigravitySensitiveWordsReplace: parseSensitiveWordsReplace(
-      antigravity?.['sensitive-words-replace']
-    ),
+    antigravitySensitiveWordsReplace: parseStringMap(antigravity?.['sensitive-words-replace']),
     antigravitySensitivePatternsReplace: parseSensitivePatternsReplace(
       antigravity?.['sensitive-patterns-replace']
     ),
-    devinSensitiveWordsReplace: parseSensitiveWordsReplace(devin?.['sensitive-words-replace']),
+    devinSensitiveWordsReplace: parseStringMap(devin?.['sensitive-words-replace']),
     devinSensitivePatternsReplace: parseSensitivePatternsReplace(
       devin?.['sensitive-patterns-replace']
     ),
@@ -2235,6 +2264,9 @@ export function useVisualConfig() {
             .map((key) => key.trim())
             .filter(Boolean);
           writeClientKeys(doc, apiKeys);
+        }
+        if (dirtyFields.has('apiKeyNames')) {
+          writeClientKeyNames(doc, baselineValues.apiKeyNames, values.apiKeyNames);
         }
 
         const pluginsDirty =

@@ -2,9 +2,11 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import {
   apiKeyNameFingerprint,
-  readApiKeyNames,
-  saveApiKeyName,
+  readLegacyApiKeyName,
+  updateApiKeyNames,
 } from '../src/features/config/apiKeyNames';
+import { buildConfigPatch } from '../src/services/api/configPatch';
+import { runVisualConfig } from './helpers/visualConfig';
 import { obfuscatedStorage } from '../src/services/storage/secureStorage';
 
 const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -27,100 +29,116 @@ afterEach(() => {
   else Reflect.deleteProperty(globalThis, 'localStorage');
 });
 
-describe('local API key names', () => {
-  test('persists optional names by server and key, not list position', () => {
-    expect(saveApiKeyName('https://one.test', 'fixture-key-a', ' Alice ')).toBe(true);
-    saveApiKeyName('https://one.test', 'fixture-key-b', 'Bob');
-    saveApiKeyName('https://two.test', 'fixture-key-a', 'Other');
-    expect(readApiKeyNames('https://one.test')).toEqual({
-      [apiKeyNameFingerprint('https://one.test', 'fixture-key-a')]: 'Alice',
-      [apiKeyNameFingerprint('https://one.test', 'fixture-key-b')]: 'Bob',
-    });
-    expect(
-      readApiKeyNames('https://two.test')[
-        apiKeyNameFingerprint('https://two.test', 'fixture-key-a')
-      ]
-    ).toBe('Other');
-    expect([...values.values()].join('')).not.toContain('fixture-key-a');
-  });
+describe('client API key names', () => {
+  const key = 'your-api-key-1';
+  const id = apiKeyNameFingerprint(key);
+  const secondId = apiKeyNameFingerprint('second');
+  const before = 'access:\n  api-keys: [your-api-key-1, second] # do not replace\n';
+  const named = before + '  api-key-names:\n    ' + id + ': Laptop\n';
 
-  test('clears names without removing other entries', () => {
-    saveApiKeyName('server', 'one', 'First');
-    saveApiKeyName('server', 'two', 'Second');
-    saveApiKeyName('server', 'one', '  ');
-    expect(readApiKeyNames('server')).toEqual({
-      [apiKeyNameFingerprint('server', 'two')]: 'Second',
-    });
-    saveApiKeyName('server', 'two', '');
+  test('matches the full trimmed key without storing another copy or the server URL', () => {
+    expect(id).toBe(createHash('sha256').update(key).digest('hex'));
+    expect(apiKeyNameFingerprint(' ' + key + ' ')).toBe(id);
+    expect(apiKeyNameFingerprint('sk-same-first-middle-a-last')).not.toBe(
+      apiKeyNameFingerprint('sk-same-first-middle-b-last')
+    );
+    const names = updateApiKeyNames({}, [key], undefined, { key, name: '  Laptop  ' });
+    expect(names).toEqual({ [id]: 'Laptop' });
+    expect(JSON.stringify(names)).not.toContain(key);
     expect(values.size).toBe(0);
   });
 
-  test('handles special property names', () => {
-    saveApiKeyName('server', '__proto__', 'Special');
-    expect(readApiKeyNames('server')[apiKeyNameFingerprint('server', '__proto__')]).toBe('Special');
-    expect(Object.hasOwn(readApiKeyNames('server'), '__proto__')).toBe(false);
-  });
-
-  test('ignores malformed data and invalid entries', () => {
-    values.set('api-key-names:v1:server', '{invalid');
-    expect(readApiKeyNames('server')).toEqual({});
-    const fingerprint = apiKeyNameFingerprint('server', 'valid');
-    obfuscatedStorage.setItem('api-key-names:v1:server', {
-      [fingerprint]: 'Name',
-      ['a'.repeat(64)]: 4,
-      ['b'.repeat(64)]: '',
-      'not-a-fingerprint': 'Invalid',
+  test('a name-only edit saves through the config patch without rewriting any keys', () => {
+    const apiKeyNames = { [id]: 'Laptop' };
+    const draft = runVisualConfig(before, [{ apiKeyNames }]);
+    expect([...draft.visualDirtyFields]).toEqual(['apiKeyNames']);
+    const after = draft.applyVisualChangesToYaml(before);
+    expect(after).toContain('# do not replace');
+    expect(buildConfigPatch(before, after)).toEqual({
+      patch: { access: { 'api-key-names': apiKeyNames } },
+      deletions: [],
     });
-    expect(readApiKeyNames('server')).toEqual({ [fingerprint]: 'Name' });
-    obfuscatedStorage.setItem('api-key-names:v1:server', ['Name']);
-    expect(readApiKeyNames('server')).toEqual({});
+    expect(runVisualConfig(after).visualValues.apiKeyNames).toEqual(apiKeyNames);
+    expect(runVisualConfig(before, [{ apiKeyNames }, { apiKeyNames: {} }]).visualDirty).toBe(false);
+    expect(values.size).toBe(0);
   });
 
-  test('stores only SHA-256 fingerprints even after reversing storage obfuscation', () => {
-    const apiBase = 'https://one.test';
-    const apiKey = 'sk-fixture-not-a-real-credential';
-    saveApiKeyName(apiBase, apiKey, 'Fixture');
-    const stored = obfuscatedStorage.getItem<Record<string, string>>(`api-key-names:v1:${apiBase}`);
-    const expected = createHash('sha256')
-      .update(JSON.stringify(['api-key-name', apiBase, apiKey]))
+  test('adds a name and key together while keeping existing names across reordering', () => {
+    const newId = apiKeyNameFingerprint('new');
+    const apiKeyNames = { [id]: 'Laptop', [newId]: 'Work' };
+    const draft = runVisualConfig(named, [
+      { apiKeysText: 'second\nyour-api-key-1\nnew', apiKeyNames },
+    ]);
+    const after = draft.applyVisualChangesToYaml(named);
+    expect(buildConfigPatch(named, after)).toEqual({
+      patch: {
+        access: { 'api-keys': ['second', key, 'new'], 'api-key-names': { [newId]: 'Work' } },
+      },
+      deletions: [],
+    });
+    expect(runVisualConfig(after).visualValues.apiKeyNames).toEqual(apiKeyNames);
+  });
+
+  test('renaming preserves concurrent changes to other names', () => {
+    const draft = runVisualConfig(named, [{ apiKeyNames: { [id]: 'Desk' } }]);
+    const latest = named + '    ' + secondId + ': Tablet\n';
+    const after = draft.applyVisualChangesToYaml(latest);
+    expect(runVisualConfig(after).visualValues.apiKeyNames).toEqual({
+      [id]: 'Desk',
+      [secondId]: 'Tablet',
+    });
+  });
+
+  test('rotating a key moves its name and never modifies the previous draft', () => {
+    const names = { [id]: 'Laptop' };
+    const keys = ['rotated', 'second'];
+    const next = updateApiKeyNames(names, keys, key, { key: keys[0], name: names[id] });
+    expect(names).toEqual({ [id]: 'Laptop' });
+    expect(next).toEqual({ [apiKeyNameFingerprint(keys[0])]: 'Laptop' });
+    const draft = runVisualConfig(named, [{ apiKeysText: keys.join('\n'), apiKeyNames: next }]);
+    const after = draft.applyVisualChangesToYaml(named);
+    expect(runVisualConfig(after).visualValues.apiKeyNames).toEqual(next);
+    expect(buildConfigPatch(named, after).deletions).toEqual([['access', 'api-key-names', id]]);
+  });
+
+  test('clearing a name removes its entry, deletion respects duplicate keys', () => {
+    const names = { [id]: 'Laptop' };
+    expect(updateApiKeyNames(names, [key], key)).toEqual(names);
+    expect(updateApiKeyNames(names, ['second'], key)).toEqual({});
+    const apiKeyNames = updateApiKeyNames(names, [key, 'second'], key, { key, name: '  ' });
+    const draft = runVisualConfig(named, [{ apiKeyNames }]);
+    expect(buildConfigPatch(named, draft.applyVisualChangesToYaml(named))).toEqual({
+      patch: {},
+      deletions: [['access', 'api-key-names', id]],
+    });
+  });
+
+  test('legacy labels can be imported per server without automatic upload or browser writes', () => {
+    const server = 'https://one.test';
+    const legacyId = createHash('sha256')
+      .update(JSON.stringify(['api-key-name', server, key]))
       .digest('hex');
-    expect(stored).toEqual({ [expected]: 'Fixture' });
-    expect(JSON.stringify(stored)).not.toContain(apiKey);
-    expect(Object.keys(stored!)).toEqual([apiKeyNameFingerprint(apiBase, apiKey)]);
-    expect(apiKeyNameFingerprint('https://two.test', apiKey)).not.toBe(expected);
+    obfuscatedStorage.setItem('api-key-names:v1:' + server, { [legacyId]: 'Local only' });
+    const snapshot = new Map(values);
+    expect(readLegacyApiKeyName(server, key)).toBe('Local only');
+    expect(readLegacyApiKeyName(server, 'different')).toBe('');
+    expect(readLegacyApiKeyName('https://two.test', key)).toBe('');
+    const draft = runVisualConfig(before, [{ apiKeysText: 'second\nyour-api-key-1' }]);
+    expect(draft.visualValues.apiKeyNames).toEqual({});
+    expect(draft.applyVisualChangesToYaml(before)).not.toContain('Local only');
+    expect(values).toEqual(snapshot);
   });
 
-  test('matches by the entire key rather than its masked display', () => {
-    const keys = ['sk-same-first-middle-a-last', 'sk-same-first-middle-b-last'];
-    saveApiKeyName('server', keys[0], 'First');
-    saveApiKeyName('server', keys[1], 'Second');
-    const names = readApiKeyNames('server');
-    expect(names[apiKeyNameFingerprint('server', keys[0])]).toBe('First');
-    expect(names[apiKeyNameFingerprint('server', keys[1])]).toBe('Second');
-  });
-
-  test('does not need Web Crypto or a secure context', () => {
-    const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
-    try {
-      Object.defineProperty(globalThis, 'crypto', { configurable: true, value: undefined });
-      expect(saveApiKeyName('http://lan.test', 'fixture-key', 'LAN')).toBe(true);
-      expect(
-        readApiKeyNames('http://lan.test')[apiKeyNameFingerprint('http://lan.test', 'fixture-key')]
-      ).toBe('LAN');
-    } finally {
-      if (originalCrypto) Object.defineProperty(globalThis, 'crypto', originalCrypto);
-      else Reflect.deleteProperty(globalThis, 'crypto');
-    }
-  });
-
-  test('reports unavailable storage instead of throwing', () => {
+  test('malformed or unavailable legacy storage cannot block server names', () => {
+    values.set('api-key-names:v1:server', '{invalid');
+    expect(readLegacyApiKeyName('server', key)).toBe('');
     Object.defineProperty(globalThis, 'localStorage', {
       configurable: true,
       get() {
         throw new Error('Storage blocked');
       },
     });
-    expect(readApiKeyNames('server')).toEqual({});
-    expect(saveApiKeyName('server', 'key', 'Name')).toBe(false);
+    expect(readLegacyApiKeyName('server', key)).toBe('');
+    expect(runVisualConfig(named).visualValues.apiKeyNames[id]).toBe('Laptop');
   });
 });

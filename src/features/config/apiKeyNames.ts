@@ -2,44 +2,39 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { obfuscatedStorage } from '@/services/storage/secureStorage';
 
-const STORAGE_PREFIX = 'api-key-names:v1:';
-
-/** Names persist across sessions, but the credentials used to identify them must not. */
-export function apiKeyNameFingerprint(apiBase: string, apiKey: string): string {
-  const input = JSON.stringify(['api-key-name', apiBase, apiKey]);
-  // Pure JS hashing also works when the panel is served over non-localhost HTTP.
-  return bytesToHex(sha256(new TextEncoder().encode(input)));
+// The server URL may change between devices. Match the full, trimmed key across all URLs.
+export function apiKeyNameFingerprint(apiKey: string): string {
+  return bytesToHex(sha256(new TextEncoder().encode(apiKey.trim())));
 }
 
-export function readApiKeyNames(apiBase: string): Record<string, string> {
-  try {
-    const stored = obfuscatedStorage.getItem<unknown>(STORAGE_PREFIX + apiBase);
-    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) return {};
-    return Object.fromEntries(
-      Object.entries(stored).filter(
-        (entry): entry is [string, string] =>
-          /^[a-f0-9]{64}$/.test(entry[0]) && typeof entry[1] === 'string' && !!entry[1].trim()
-      )
-    );
-  } catch {
-    return {};
+/** Update only the edited key. A duplicate entry may still refer to the old name. */
+export function updateApiKeyNames(
+  names: Record<string, string>,
+  keys: string[],
+  previousKey?: string,
+  edit?: { key: string; name: string }
+): Record<string, string> {
+  const next = { ...names };
+  if (previousKey && !keys.includes(previousKey)) delete next[apiKeyNameFingerprint(previousKey)];
+  if (edit) {
+    const id = apiKeyNameFingerprint(edit.key);
+    const name = edit.name.trim();
+    if (name) next[id] = name;
+    else delete next[id];
   }
+  return next;
 }
 
-/** Merge with current storage so edits do not discard names saved by another editor. */
-export function saveApiKeyName(apiBase: string, apiKey: string, name: string): boolean {
+/** Old labels were browser-private. Offer them only on explicit import for the same server. */
+export function readLegacyApiKeyName(apiBase: string, apiKey: string): string {
   try {
-    const names = new Map(Object.entries(readApiKeyNames(apiBase)));
-    const fingerprint = apiKeyNameFingerprint(apiBase, apiKey);
-    if (name.trim()) names.set(fingerprint, name.trim());
-    else names.delete(fingerprint);
-    if (names.size) {
-      obfuscatedStorage.setItem(STORAGE_PREFIX + apiBase, Object.fromEntries(names));
-    } else {
-      obfuscatedStorage.removeItem(STORAGE_PREFIX + apiBase);
-    }
-    return true;
+    const stored = obfuscatedStorage.getItem<Record<string, unknown>>(
+      'api-key-names:v1:' + apiBase
+    );
+    const id = apiKeyNameFingerprint(JSON.stringify(['api-key-name', apiBase, apiKey]));
+    const name = stored?.[id];
+    return typeof name === 'string' ? name.trim() : '';
   } catch {
-    return false;
+    return '';
   }
 }
