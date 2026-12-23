@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { apiClient } from '@/services/api/client';
 import { providersApi, type ProviderFamily } from '@/services/api/providers';
 import { normalizeProviderGroups } from '@/services/api/transformers';
+import { openAIProtocol } from '@/features/providers/openAIProtocol';
 import { pickProviderBehavior } from '@/features/providers/providerBehavior';
 import { ProviderBehaviorEditor } from '@/features/providers/sheets/forms/ProviderBehaviorEditor';
 import type { OpenAIProviderConfig, ProviderKeyConfig } from '@/types';
@@ -168,4 +169,38 @@ test('unsupported behavior does not leak through a non-Codex API serializer', as
     rebuildMidSystemMessage: true,
   });
   expect(key(groups())).toEqual({ 'api-key': 'fixture-key' });
+});
+
+test('only new connections to the exact official origin default to Responses', () => {
+  expect(openAIProtocol('https://api.openai.com/v1/', undefined, true)).toBe('responses');
+  expect(openAIProtocol('https://api.openai.com/v1', undefined, false)).toBeUndefined();
+  expect(openAIProtocol('https://api.openai.com/v1', 'chat-completions', true)).toBe(
+    'chat-completions'
+  );
+  expect(openAIProtocol('https://api.openai.com/v1', 'auto', true)).toBe('auto');
+  expect(openAIProtocol('https://api.openai.com.invalid/v1', undefined, true)).toBeUndefined();
+  expect(openAIProtocol('https://api.openai.com@other.invalid', undefined, true)).toBeUndefined();
+  expect(openAIProtocol('', undefined, true)).toBeUndefined();
+});
+
+test('OpenAI protocol edits round-trip on the group and preserve keys and unrelated fields', async () => {
+  const keys = [
+    { 'api-key': 'fixture-key', weight: 2 },
+    { 'api-key': 'fixture2', 'proxy-url': 'direct' },
+  ];
+  const original = {
+    name: 'fixture',
+    'base-url': 'https://api.openai.com/v1',
+    'extra-field': 'untouched',
+    keys,
+  };
+  const groups = backend('openai-compatibility', [original]);
+  const config = () =>
+    normalizeProviderGroups(groups(), 'openai-compatibility')[0] as OpenAIProviderConfig;
+  expect(config().apiType).toBeUndefined();
+  for (const apiType of ['responses', 'auto', 'chat-completions'] as const) {
+    await providersApi.updateOpenAIProvider('fixture', 0, { ...config(), apiType });
+    expect(groups()[0]).toEqual({ ...original, 'api-type': apiType });
+    expect(config().apiType).toBe(apiType);
+  }
 });

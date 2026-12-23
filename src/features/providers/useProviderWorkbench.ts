@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { openAIProtocol } from './openAIProtocol';
 import { useTranslation } from 'react-i18next';
 import { guardConfigConnection } from '@/services/api/configValue';
 import { providersApi } from '@/services/api';
@@ -326,6 +327,7 @@ export const buildOpenAIConfig = (
     ...(existing ?? {}),
     name: input.name.trim(),
     baseUrl: input.baseUrl.trim(),
+    apiType: openAIProtocol(input.baseUrl, input.apiType ?? existing?.apiType, !existing),
     prefix: input.prefix.trim() || undefined,
     apiKeyEntries,
     disabled: input.disabled,

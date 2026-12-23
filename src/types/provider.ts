@@ -119,7 +119,10 @@ export interface ProviderKeyConfig
   authIndex?: string;
 }
 
+export type OpenAIAPIType = 'chat-completions' | 'responses' | 'auto';
+
 export interface OpenAIProviderConfig extends ProviderRuntimePolicy, ProviderBehaviorOptions {
+  apiType?: OpenAIAPIType;
   source?: ProviderSource;
   name: string;
   prefix?: string;

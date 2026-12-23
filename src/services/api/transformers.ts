@@ -303,6 +303,9 @@ const normalizeOpenAIProvider = (
     ...normalizeRuntimePolicy(provider),
   };
 
+  const apiType = provider['api-type'];
+  if (apiType === 'chat-completions' || apiType === 'responses' || apiType === 'auto')
+    result.apiType = apiType;
   const supportPromptCacheKey = normalizeBoolean(provider['support-prompt-cache-key']);
   if (supportPromptCacheKey !== undefined) result.supportPromptCacheKey = supportPromptCacheKey;
   const disabled = normalizeBoolean(provider.disabled);

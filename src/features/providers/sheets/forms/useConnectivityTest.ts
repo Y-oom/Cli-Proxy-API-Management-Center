@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { OpenAIAPIType } from '@/types/provider';
 import type { ApiCallRequest } from '@/services/api/apiCall';
 import { apiCallApi, getApiCallErrorMessage } from '@/services/api';
 import {
@@ -9,6 +10,7 @@ import {
   buildInteractionsProbePayload,
   INTERACTIONS_API_REVISION,
   buildOpenAIChatCompletionsEndpoint,
+  buildOpenAIResponsesEndpoint,
 } from '@/components/providers/utils';
 import { buildHeaderObject, hasHeader } from '@/utils/headers';
 import { getErrorMessage } from '@/utils/helpers';
@@ -77,6 +79,7 @@ const resolveBearerToken = (headers: Record<string, string>): string => {
 
 export interface UseConnectivityTestArgs {
   brand: ProviderBrand;
+  apiType?: OpenAIAPIType;
   baseUrl: string;
   proxyUrl?: string;
   savedProxyUrl?: string;
@@ -135,6 +138,7 @@ export function useConnectivityTest(
 ): UseConnectivityTestResult {
   const {
     brand,
+    apiType,
     baseUrl,
     proxyUrl,
     savedProxyUrl,
@@ -197,6 +201,7 @@ export function useConnectivityTest(
       .map((it) => `${it.name}:${it.alias ?? ''}:${it.useMaxCompletionTokens === true}`)
       .join('|');
     return [
+      apiType,
       baseUrl,
       proxyUrl ?? '',
       (testModel ?? '').trim(),
@@ -206,7 +211,17 @@ export function useConnectivityTest(
       h,
       m,
     ].join('||');
-  }, [apiKey, authIndex, baseUrl, proxyUrl, fallbackApiKey, testModel, formHeaders, models]);
+  }, [
+    apiKey,
+    apiType,
+    authIndex,
+    baseUrl,
+    proxyUrl,
+    fallbackApiKey,
+    testModel,
+    formHeaders,
+    models,
+  ]);
 
   const lastSignatureRef = useRef(signature);
   useEffect(() => {
@@ -238,7 +253,10 @@ export function useConnectivityTest(
         });
         return false;
       }
-      const endpoint = buildOpenAIChatCompletionsEndpoint(trimmedBase);
+      const useResponses = apiType === 'responses';
+      const endpoint = useResponses
+        ? buildOpenAIResponsesEndpoint(trimmedBase)
+        : buildOpenAIChatCompletionsEndpoint(trimmedBase);
       if (!endpoint) {
         updateOpenaiStatus(idx, {
           state: 'error',
@@ -288,14 +306,18 @@ export function useConnectivityTest(
             method: 'POST',
             url: endpoint,
             header: headerObj,
-            data: JSON.stringify({
-              model,
-              messages: [{ role: 'user', content: 'Hi' }],
-              stream: false,
-              ...(resolveModelConfig(model, models)?.useMaxCompletionTokens === true
-                ? { max_completion_tokens: 5 }
-                : { max_tokens: 5 }),
-            }),
+            data: JSON.stringify(
+              useResponses
+                ? { model, input: 'Hi', stream: false, max_output_tokens: 32 }
+                : {
+                    model,
+                    messages: [{ role: 'user', content: 'Hi' }],
+                    stream: false,
+                    ...(resolveModelConfig(model, models)?.useMaxCompletionTokens === true
+                      ? { max_completion_tokens: 5 }
+                      : { max_tokens: 5 }),
+                  }
+            ),
           },
           entry?.savedProxyUrl
         );
@@ -316,6 +338,7 @@ export function useConnectivityTest(
     },
     [
       apiKeyEntries,
+      apiType,
       authIndex,
       baseUrl,
       brand,

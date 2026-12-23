@@ -287,3 +287,40 @@ describe('OpenAI connectivity token limits (#572)', () => {
     }
   });
 });
+
+test.each(['responses', 'auto', 'chat-completions'] as const)(
+  'OpenAI %s probe uses the chosen API and existing credentials',
+  async (apiType) => {
+    requestSpy = spyOn(apiCallApi, 'request').mockResolvedValue(success);
+    const hook = captureHook(() =>
+      useConnectivityTest(
+        {
+          ...args,
+          brand: 'openaiCompatibility',
+          apiType,
+          baseUrl: 'https://upstream.example/custom/',
+          apiKeyEntries: [{ apiKey: '', authIndex: 'fixture-auth', proxyUrl: 'direct' }],
+        },
+        messages
+      )
+    );
+    expect(await hook.runOpenAIKey(0)).toBe(true);
+    const [request] = requestSpy.mock.calls[0];
+    expect(request.authIndex).toBe('fixture-auth');
+    expect(request.header?.Authorization).toBe('Bearer $TOKEN$');
+    expect(request.url).toBe(
+      'https://upstream.example/custom/' +
+        (apiType === 'responses' ? 'responses' : 'chat/completions')
+    );
+    expect(JSON.parse(request.data!)).toEqual(
+      apiType === 'responses'
+        ? { model: 'fixture-model', input: 'Hi', stream: false, max_output_tokens: 32 }
+        : {
+            model: 'fixture-model',
+            messages: [{ role: 'user', content: 'Hi' }],
+            stream: false,
+            max_tokens: 5,
+          }
+    );
+  }
+);

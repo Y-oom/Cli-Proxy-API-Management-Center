@@ -4,6 +4,8 @@ import { IconEye, IconPencil, IconTrash2 } from '@/components/ui/icons';
 import { ToggleSwitch } from '@/components/ui/ToggleSwitch';
 import { ProviderStatusBar } from '@/components/providers/ProviderStatusBar';
 import { getSponsorBaseUrl, isSponsorResource, type ResourceUsage } from '../resourceView';
+import { openAIProtocolLabel } from '../openAIProtocol';
+import type { OpenAIProviderConfig } from '@/types';
 import type { ProviderResource } from '../types';
 import styles from './ResourceCard.module.scss';
 import statusBarStyles from './providerStatusBar.module.scss';
@@ -106,6 +108,8 @@ export function ResourceCard({
   } else {
     chips.push(metric('models', t('providersPage.table.metrics.models'), resource.modelCount));
     if (resource.brand === 'openaiCompatibility') {
+      const { apiType } = resource.raw as OpenAIProviderConfig;
+      chips.push(tag('apiType', openAIProtocolLabel(apiType, t('providersPage.form.apiTypeAuto'))));
       chips.push(metric('keys', t('providersPage.table.metrics.keys'), resource.apiKeyEntryCount));
     }
     chips.push(metric('headers', t('providersPage.table.metrics.headers'), resource.headerCount));

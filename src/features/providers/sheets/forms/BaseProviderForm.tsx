@@ -62,6 +62,7 @@ import { validateConnectionPool } from '../../validateConnectionPool';
 import { ConnectionPoolEditor, OptionalBooleanField } from './NativeKeyFields';
 import { RuntimePolicyEditor } from './RuntimePolicyEditor';
 import { ProviderBehaviorEditor } from './ProviderBehaviorEditor';
+import { openAIProtocol, openAIProtocolLabel } from '../../openAIProtocol';
 import { pickProviderBehavior } from '../../providerBehavior';
 
 import type { MemberField, MemberMode } from '@/services/api/nativeProviderGroups';
@@ -168,6 +169,7 @@ function buildInitialForm(
     return {
       apiKey: '',
       name: cfg.name ?? '',
+      apiType: cfg.apiType,
       baseUrl: cfg.baseUrl ?? '',
       proxyUrl: '',
       prefix: cfg.prefix ?? '',
@@ -374,9 +376,14 @@ function ProviderFields({
     [t]
   );
 
+  const apiType =
+    brand === 'openaiCompatibility'
+      ? openAIProtocol(form.baseUrl, form.apiType, mode === 'create')
+      : undefined;
   const connectivity = useConnectivityTest(
     {
       brand,
+      apiType,
       baseUrl: probeBaseUrl ?? form.baseUrl,
       proxyUrl: probeProxyUrl ?? form.proxyUrl,
       savedProxyUrl: resource?.proxyUrl ?? undefined,
@@ -611,6 +618,31 @@ function ProviderFields({
               placeholder="https://api.example.com"
               aria-required={descriptor.baseUrlRequired || undefined}
               disabled={mutating}
+            />
+          </div>
+        ) : null}
+
+        {brand === 'openaiCompatibility' && scope !== 'member' ? (
+          <div className={styles.field}>
+            <FieldLabel
+              className={styles.labelLine}
+              labelClassName={styles.label}
+              htmlFor={`${fid}-apiType`}
+              label={t('providersPage.form.apiType')}
+              hint={t('providersPage.form.apiTypeHint')}
+              hintId={`${fid}-apiType-hint`}
+            />
+            <Select
+              id={`${fid}-apiType`}
+              value={apiType ?? 'chat-completions'}
+              options={(['chat-completions', 'responses', 'auto'] as const).map((value) => ({
+                value,
+                label: openAIProtocolLabel(value, t('providersPage.form.apiTypeAuto')),
+              }))}
+              onChange={(value) => updateField('apiType', value as OpenAIProviderConfig['apiType'])}
+              disabled={mutating || connectivity.isTestingAny}
+              ariaLabel={t('providersPage.form.apiType')}
+              ariaDescribedBy={`${fid}-apiType-hint`}
             />
           </div>
         ) : null}
